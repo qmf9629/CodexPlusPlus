@@ -257,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" \
-            "$GITHUB_WORKSPACE/release/CodexPlusPlus-"*.pkg.tar.zst \
+            "$GITHUB_WORKSPACE/release/CodexPlusPlus-"*.pkg.tar.* \
             "$GITHUB_WORKSPACE/release/SHA256SUMS.txt" \
             "$GITHUB_WORKSPACE/release/latest.json" \
             --clobber \
