@@ -151,6 +151,8 @@ jobs:
           set -euo pipefail
           sudo -u builder -H env \
             CARGO_HOME="$CARGO_HOME" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RELEASE_VERSION="$RELEASE_VERSION" \
             bash -c 'cd "$GITHUB_WORKSPACE/source" && bash scripts/installer/linux/build-pacman.sh "$RELEASE_VERSION"'
 
       - name: Verify ARM64 package
