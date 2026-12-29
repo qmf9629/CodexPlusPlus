@@ -12,11 +12,11 @@ use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 pub mod macos;
 
-pub const DEFAULT_REPOSITORY: &str = "BigPizzaV3/CodexPlusPlus";
+pub const DEFAULT_REPOSITORY: &str = "qmf9629/CodexPlusPlus";
 pub const DEFAULT_LATEST_JSON_URL: &str =
-    "https://github.com/BigPizzaV3/CodexPlusPlus/releases/latest/download/latest.json";
+    "https://github.com/qmf9629/CodexPlusPlus/releases/latest/download/latest.json";
 pub const DEFAULT_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/BigPizzaV3/CodexPlusPlus/releases?per_page=15";
+    "https://api.github.com/repos/qmf9629/CodexPlusPlus/releases?per_page=15";
 const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const UPDATE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -1618,15 +1618,17 @@ mod tests {
     }
 
     #[test]
-    fn portable_check_keeps_release_notes_and_official_tag_but_no_installer() {
+    fn portable_check_keeps_release_notes_and_fork_tag_but_no_installer() {
         let release = windows_release("2.9.20-beta.1");
         let portable = update_check("2.9.12", UpdateChannel::Beta, release.clone(), true).unwrap();
         assert!(portable.update_available && portable.prerelease);
         assert_eq!(portable.release_summary, "release notes");
         assert_eq!(portable.latest_version.as_deref(), Some("v2.9.20-beta.1"));
+        let expected_url =
+            format!("https://github.com/{DEFAULT_REPOSITORY}/releases/tag/v2.9.20-beta.1");
         assert_eq!(
             portable.portable_release_url.as_deref(),
-            Some("https://github.com/BigPizzaV3/CodexPlusPlus/releases/tag/v2.9.20-beta.1")
+            Some(expected_url.as_str())
         );
         assert_eq!(portable.asset_name, None);
         assert_eq!(portable.asset_url, None);
@@ -2170,6 +2172,10 @@ mod tests {
             "CodexPlusPlus-2.10.0-macos-universal.dmg"
         } else if cfg!(target_os = "windows") {
             "CodexPlusPlus-2.10.0-windows-x64-setup.exe"
+        } else if matches!(detect_linux_package_manager(), LinuxPackageManager::Pacman) {
+            "CodexPlusPlus-2.10.0-linux-x86_64.pkg.tar.zst"
+        } else if matches!(detect_linux_package_manager(), LinuxPackageManager::Rpm) {
+            "CodexPlusPlus-2.10.0-linux-x86_64.rpm"
         } else {
             "CodexPlusPlus-2.10.0-linux-amd64.deb"
         };

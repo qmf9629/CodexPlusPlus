@@ -1,0 +1,270 @@
+name: Upstream stable ARM64 Arch package
+
+on:
+  schedule:
+    # 定期轮询上游的 latest 稳定 Release；GitHub Actions 的 schedule 可能延迟执行。
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选：手动构建指定的上游稳定标签，例如 v2.9.26"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPOSITORY: BigPizzaV3/CodexPlusPlus
+
+concurrency:
+  group: upstream-stable-arm64-arch
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect upstream stable release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.release.outputs.should_build }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout workflow helpers
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          UPSTREAM_REPOSITORY: ${{ env.UPSTREAM_REPOSITORY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="$REQUESTED_TAG"
+          if [ -n "$tag" ] && [[ "$tag" != [vV]* ]]; then
+            tag="v$tag"
+          fi
+
+          if [ -n "$tag" ]; then
+            release_json="$(gh api "repos/$UPSTREAM_REPOSITORY/releases/tags/$tag")"
+          else
+            release_json="$(gh api "repos/$UPSTREAM_REPOSITORY/releases/latest")"
+          fi
+
+          prerelease="$(jq -r '.prerelease' <<<"$release_json")"
+          draft="$(jq -r '.draft' <<<"$release_json")"
+          if [ "$prerelease" != "false" ] || [ "$draft" != "false" ]; then
+            echo "目标 Release 不是已发布的稳定版本。" >&2
+            exit 1
+          fi
+
+          tag="$(jq -r '.tag_name' <<<"$release_json")"
+          version="${tag#[vV]}"
+          package_name="CodexPlusPlus-${version}-linux-aarch64.pkg.tar.zst"
+
+          own_release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
+          has_package=false
+          has_latest_json=false
+          if [ -n "$own_release" ]; then
+            jq -e --arg name "$package_name" '.assets[]?.name == $name' \
+              <<<"$own_release" >/dev/null && has_package=true
+            jq -e '.assets[]?.name == "latest.json"' \
+              <<<"$own_release" >/dev/null && has_latest_json=true
+          fi
+
+          should_build=true
+          if [ "$has_package" = true ] && [ "$has_latest_json" = true ]; then
+            should_build=false
+            echo "fork Release $tag 已有 ARM64 Arch 包和 latest.json，跳过。"
+          else
+            echo "需要为上游稳定版 $tag 构建 ARM64 Arch 包。"
+          fi
+
+          {
+            echo "should_build=$should_build"
+            echo "tag=$tag"
+            echo "version=$version"
+          } >>"$GITHUB_OUTPUT"
+
+  build-and-publish:
+    name: Build and publish ARM64 Arch package
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: archlinux:latest
+    env:
+      CARGO_HOME: /home/builder/.cargo
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.detect.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.detect.outputs.version }}
+    steps:
+      - name: Install container prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed \
+            git sudo rust nodejs npm python github-cli jq file
+
+      - name: Checkout fork workflow helpers
+        uses: actions/checkout@v4
+        with:
+          path: fork-tools
+          fetch-depth: 1
+
+      - name: Checkout upstream release source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPOSITORY }}
+          ref: ${{ env.RELEASE_TAG }}
+          path: source
+          fetch-depth: 1
+          token: ${{ github.token }}
+
+      - name: Patch update check target
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 fork-tools/scripts/apply-fork-update-target.py source
+
+      - name: Prepare non-root build user
+        shell: bash
+        run: |
+          set -euo pipefail
+          useradd --create-home --shell /bin/bash builder
+          echo 'builder ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/builder
+          chmod 440 /etc/sudoers.d/builder
+          mkdir -p /home/builder/.cargo
+          chown -R builder:builder "$GITHUB_WORKSPACE" /home/builder
+
+      - name: Build Arch package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -u builder -H env \
+            CARGO_HOME="$CARGO_HOME" \
+            bash -c 'cd "$GITHUB_WORKSPACE/source" && bash scripts/installer/linux/build-pacman.sh "$RELEASE_VERSION"'
+
+      - name: Verify ARM64 package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_file="$(find "$GITHUB_WORKSPACE/source/dist/linux" -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)"
+          test -n "$pkg_file"
+          package_info="$(pacman -Qp --print-format '%n %v %a' "$pkg_file")"
+          echo "$package_info"
+          grep -Eq ' aarch64$' <<<"$package_info"
+          file "$GITHUB_WORKSPACE/source/target/release/codex-plus-plus" | grep -Eiq 'aarch64|ARM'
+          pacman -U --noconfirm "$pkg_file"
+          test -x /usr/bin/codex-plus-plus
+          test -f /usr/lib/codex-plus-plus/dist/index.html
+          ldd /usr/bin/codex-plus-plus | tee "$RUNNER_TEMP/codex-plus-plus-ldd.log"
+          ! grep -q "not found" "$RUNNER_TEMP/codex-plus-plus-ldd.log"
+
+      - name: Stage release assets
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          pkg_name="CodexPlusPlus-${RELEASE_VERSION}-linux-aarch64.pkg.tar.zst"
+          pkg_file="$(find "$GITHUB_WORKSPACE/source/dist/linux" -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)"
+          cp "$pkg_file" "$GITHUB_WORKSPACE/release/$pkg_name"
+          sha256sum "$GITHUB_WORKSPACE/release/$pkg_name" >"$GITHUB_WORKSPACE/release/SHA256SUMS.txt"
+          echo "package_name=$pkg_name" >>"$GITHUB_OUTPUT"
+
+      - name: Ensure fork release tag
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            gh auth setup-git
+            git -C "$GITHUB_WORKSPACE/source" remote add fork "https://github.com/$REPOSITORY.git"
+            git -C "$GITHUB_WORKSPACE/source" push fork "HEAD:refs/tags/$RELEASE_TAG"
+          fi
+
+      - name: Create or update fork Release
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            gh api "repos/$UPSTREAM_REPOSITORY/releases/tags/$RELEASE_TAG" -q .body >"$RUNNER_TEMP/upstream-release-notes.md"
+            {
+              echo "这是从上游稳定版构建的 ARM64 Arch Linux 安装包。"
+              echo
+              echo "上游版本：[$UPSTREAM_REPOSITORY@$RELEASE_TAG](https://github.com/$UPSTREAM_REPOSITORY/releases/tag/$RELEASE_TAG)"
+              echo
+              cat "$RUNNER_TEMP/upstream-release-notes.md"
+            } >"$RUNNER_TEMP/release-notes.md"
+
+            gh release create "$RELEASE_TAG" \
+              --repo "$REPOSITORY" \
+              --verify-tag \
+              --title "Codex++ $RELEASE_TAG · ARM64 Arch Linux" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+      - name: Generate update metadata
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PACKAGE_NAME: ${{ steps.stage.outputs.package_name }}
+        run: |
+          set -euo pipefail
+          sha256="$(sha256sum "$GITHUB_WORKSPACE/release/$PACKAGE_NAME" | awk '{print $1}')"
+          gh api "repos/$UPSTREAM_REPOSITORY/releases/tags/$RELEASE_TAG" -q .body >"$RUNNER_TEMP/upstream-release-notes.md"
+          python3 - "$RELEASE_TAG" "$REPOSITORY" "$PACKAGE_NAME" "$sha256" >"$GITHUB_WORKSPACE/release/latest.json" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          tag, repository, package_name, sha256 = sys.argv[1:]
+          print(json.dumps({
+              "version": tag,
+              "url": f"https://github.com/{repository}/releases/tag/{tag}",
+              "body": Path(os.environ["RUNNER_TEMP"], "upstream-release-notes.md").read_text(),
+              "assets": [{
+                  "name": package_name,
+                  "url": f"https://github.com/{repository}/releases/download/{tag}/{package_name}",
+                  "sha256": sha256,
+              }],
+          }, ensure_ascii=False, indent=2))
+          PY
+          cat "$GITHUB_WORKSPACE/release/latest.json"
+
+      - name: Upload fork Release assets
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" \
+            "$GITHUB_WORKSPACE/release/CodexPlusPlus-"*.pkg.tar.zst \
+            "$GITHUB_WORKSPACE/release/SHA256SUMS.txt" \
+            "$GITHUB_WORKSPACE/release/latest.json" \
+            --clobber \
+            --repo "$REPOSITORY"
+
+      - name: Mark newest fork Release as latest
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          published="$(gh release list --repo "$REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName -q '.[].tagName' || true)"
+          newest="$(printf '%s\n' "$RELEASE_TAG" $published | sed 's/^[vV]//' | sort -V | tail -n 1)"
+          if [ "$newest" = "$RELEASE_VERSION" ]; then
+            gh release edit "$RELEASE_TAG" --latest=true --verify-tag --repo "$REPOSITORY"
+          else
+            gh release edit "$RELEASE_TAG" --latest=false --verify-tag --repo "$REPOSITORY"
+          fi
