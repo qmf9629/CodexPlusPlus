@@ -110,6 +110,7 @@ jobs:
           set -euo pipefail
           pacman-key --init
           pacman-key --populate archlinux archlinuxarm
+          printf '\nDisableSandbox\n' >>/etc/pacman.conf
           pacman -Syu --noconfirm --needed \
             git sudo rust nodejs npm python github-cli jq file
 
