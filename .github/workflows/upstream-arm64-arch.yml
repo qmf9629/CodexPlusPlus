@@ -71,9 +71,9 @@ jobs:
           has_package=false
           has_latest_json=false
           if [ -n "$own_release" ]; then
-            jq -e --arg prefix "$package_prefix" '.assets[]?.name | startswith($prefix)' \
+            jq -e --arg prefix "$package_prefix" 'any(.assets[]?.name; startswith($prefix))' \
               <<<"$own_release" >/dev/null && has_package=true
-            jq -e '.assets[]?.name == "latest.json"' \
+            jq -e 'any(.assets[]?.name; . == "latest.json")' \
               <<<"$own_release" >/dev/null && has_latest_json=true
           fi
 
