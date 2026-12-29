@@ -97,7 +97,7 @@ jobs:
     if: needs.detect.outputs.should_build == 'true'
     runs-on: ubuntu-24.04-arm
     container:
-      image: archlinux:latest
+      image: menci/archlinuxarm:base-devel
     env:
       CARGO_HOME: /home/builder/.cargo
       GH_TOKEN: ${{ github.token }}
@@ -108,6 +108,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          pacman-key --init
+          pacman-key --populate archlinux archlinuxarm
           pacman -Syu --noconfirm --needed \
             git sudo rust nodejs npm python github-cli jq file
 
