@@ -161,9 +161,8 @@ jobs:
           set -euo pipefail
           pkg_file="$(find "$GITHUB_WORKSPACE/source/dist/linux" -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)"
           test -n "$pkg_file"
-          package_info="$(pacman -Qp --print-format '%n %v %a' "$pkg_file")"
-          echo "$package_info"
-          grep -Eq ' aarch64$' <<<"$package_info"
+          pacman -Qp "$pkg_file"
+          tar -xOf "$pkg_file" .PKGINFO | grep -Fx 'arch = aarch64'
           file "$GITHUB_WORKSPACE/source/target/release/codex-plus-plus" | grep -Eiq 'aarch64|ARM'
           pacman -U --noconfirm "$pkg_file"
           test -x /usr/bin/codex-plus-plus
