@@ -3,7 +3,7 @@ name: Upstream stable ARM64 Arch package
 on:
   schedule:
     # 定期轮询上游的 latest 稳定 Release；GitHub Actions 的 schedule 可能延迟执行。
-    - cron: "17 */6 * * *"
+    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       tag:
@@ -194,6 +194,7 @@ jobs:
           set -euo pipefail
           if ! gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             gh auth setup-git
+            git config --global --add safe.directory "$GITHUB_WORKSPACE/source"
             git -C "$GITHUB_WORKSPACE/source" remote add fork "https://github.com/$REPOSITORY.git"
             git -C "$GITHUB_WORKSPACE/source" push fork "HEAD:refs/tags/$RELEASE_TAG"
           fi
